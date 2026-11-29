@@ -1587,7 +1587,7 @@ let INVENTORY = [];
 let EXPENSES = [];
 let AVALIACOES = [];
 // versão do app — sobe sozinha a cada publicação (tools/publicar.ps1); mostrada em Ajustes → Sobre o sistema
-const VERSAO_APP='3.81'; const VERSAO_DATA='20/11/2026 20:59';
+const VERSAO_APP='3.82'; const VERSAO_DATA='28/11/2026 21:41';
 let NOTIFS = [];
 let BLOQUEIOS = [];
 let FIN_DATA = {semana:null, mes:null, ano:null};
@@ -2356,7 +2356,7 @@ function pagamentoHTML(a){
         </div>
         <button class="btn btn-primary btn-sm" onclick="registrarPagamento('${a.id}')">Registrar pagamento</button>
         <div class="form-group" style="margin:12px 0 0"><label class="form-label">Combinado para pagar o restante em</label><input class="form-input" type="date" value="${a.pagarAte?ymd(a.pagarAte):''}" onchange="salvarPagarAte('${a.id}',this.value)"></div>
-        ${cobrar?`<a class="btn btn-ghost btn-sm" style="margin-top:10px" href="${cobrar}" target="_blank" rel="noopener">Cobrar pelo WhatsApp</a>`:''}`:''}
+        ${cobrar?`<a class="btn btn-ghost btn-sm" style="margin-top:10px" href="${cobrar}" target="_blank" rel="noopener" onclick="sb.from('agendamentos').update({cobranca_auto_em:new Date().toISOString()}).eq('id','${a.id}').then(()=>{})">Cobrar pelo WhatsApp</a>`:''}`:''}
       ${avaliar?`<a class="btn btn-ghost btn-sm" style="margin-top:10px" href="${avaliar}" target="_blank" rel="noopener" onclick="sb.from('agendamentos').update({avaliacao_pedida_em:new Date().toISOString()}).eq('id','${a.id}').then(()=>{})">Pedir avaliação</a>`:''}
     </div>`;
 }
@@ -3704,7 +3704,7 @@ const MSGS_PADRAO=[
     texto:'{saudacao}, {nome}! Depois da podologia: mantenha os pés secos, hidrate todos os dias (menos entre os dedos) e evite sapatos apertados nas próximas 48h 🦶'},
   {id:'avaliacao',titulo:'Pedido de avaliação',uso:'Robô: 1h depois de concluir · botão Pedir avaliação',
     texto:'{saudacao}, {nome}! Obrigada pela visita 💖 Pode me contar como foi seu {servico}? Leva só 10 segundinhos: {link_avaliacao}'},
-  {id:'cobranca',titulo:'Cobrança',uso:'Botão Cobrar pelo WhatsApp',
+  {id:'cobranca',titulo:'Cobrança',uso:'Robô: horas depois de concluir, se faltar pagar · botão Cobrar pelo WhatsApp',
     texto:'{saudacao}, {nome}! Tudo bem? Passando para lembrar do valor de {valor} do {servico} do dia {data}. Pode ser por Pix 😊'},
   {id:'saudade',titulo:'Faz tempo que não vem',
     texto:'{saudacao}, {nome}, que saudade! 💕 Já faz um tempinho desde o seu último horário. Que tal agendar? {link}'},
@@ -3850,7 +3850,7 @@ function renderBotCard(){
       <div class="toggle-sub">${online?'WhatsApp '+esc(fmtTel(BOT.numero||'')):'Visto por último: '+visto+'. O robô precisa estar rodando no computador.'}</div></div>
       <span class="badge ${online?'badge-ok':'badge-warn'}">${online?'Online':'Offline'}</span></div>
     <div class="toggle-row"><div class="toggle-info"><div class="toggle-label">Envio automático</div>
-      <div class="toggle-sub">Confirmação, remarcação, cancelamento, lembretes 24h e 5h antes, e resposta automática (só conversas individuais, 1x por hora).</div></div>
+      <div class="toggle-sub">Confirmação, remarcação, cancelamento, lembretes antes do horário, lembrete de pagamento, e resposta automática (só conversas individuais, 1x por hora).</div></div>
       <label class="toggle"><input type="checkbox" ${PERFIL.whatsapp_auto?'checked':''} onchange="ligarBot(this.checked)"><div class="toggle-track"></div></label></div>
     <div class="toggle-row" style="flex-wrap:wrap;gap:8px"><div class="toggle-info"><div class="toggle-label">Lembretes automáticos</div>
       <div class="toggle-sub">Nada sai entre 21h e 7h — o que cair à noite vai às 7h.</div></div></div>
@@ -3858,6 +3858,9 @@ function renderBotCard(){
       <div class="form-group"><label class="form-label">Lembrete 1</label><select class="form-input" onchange="salvarLembretes('lembrete1_h',this.value)">${opcoesHoras(PERFIL.lembrete1_h??24)}</select></div>
       <div class="form-group"><label class="form-label">Lembrete 2</label><select class="form-input" onchange="salvarLembretes('lembrete2_h',this.value)">${opcoesHoras(PERFIL.lembrete2_h??5)}</select></div>
     </div>
+    <div class="form-group" style="margin-bottom:10px"><label class="form-label">Lembrete de pagamento</label>
+      <select class="form-input" onchange="salvarLembretes('cobranca_h',this.value)">${opcoesHoras(PERFIL.cobranca_h??5).replace(/ antes/g,' depois')}</select>
+      <div class="pick-sub" style="margin-top:4px">Depois de você marcar o atendimento como Concluído, se ainda faltar pagar, o robô manda a mensagem "Cobrança" uma vez. Não sai se você já cobrou pelo botão ou se combinou pagar outro dia.</div></div>
     <button class="btn btn-ghost btn-sm" onclick="carregarBot()">Atualizar situação</button>`;
 }
 const opcoesHoras=v=>[[0,'Desligado'],[1,'1h antes'],[2,'2h antes'],[3,'3h antes'],[5,'5h antes'],[8,'8h antes'],[12,'12h antes'],[24,'24h antes (1 dia)'],[48,'48h antes (2 dias)']]

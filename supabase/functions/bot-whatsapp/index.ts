@@ -16,6 +16,7 @@ const PADRAO: Record<string, string> = {
   lembrete24: "{saudacao}, {nome}! Passando para lembrar do seu horário de {servico} {dia} às {hora} ✨\n\nSe não puder vir, cancele aqui ainda dentro do prazo de 24h, para evitar a cobrança de 1/3 do valor ({taxa}): {link_cancelar}",
   lembrete5: "{saudacao}, {nome}! Seu horário de {servico} é {dia} às {hora} 💖 Te espero!",
   avaliacao: "{saudacao}, {nome}! Obrigada pela visita 💖 Pode me contar como foi seu {servico}? Leva só 10 segundinhos: {link_avaliacao}",
+  cobranca: "{saudacao}, {nome}! Tudo bem? Passando para lembrar do valor de {valor} do {servico} do dia {data}. Pode ser por Pix 😊",
   auto_resposta: "{saudacao}! Aqui é do {studio} ✨ Já vi sua mensagem e logo te respondo. Se quiser agendar agora, escolha o dia e o horário por aqui: {link}",
 };
 // Bom dia (5h–12h) · Boa tarde (12h–18h) · Boa noite (18h–5h), horário de Brasília
@@ -32,7 +33,7 @@ Deno.serve(async (req) => {
   if (!cfg) return json(401, { erro: "chave" });
   const owner = cfg.chave.split(":")[1];
   const corpo = await req.json().catch(() => ({}));
-  const { data: perfil } = await admin.from("perfil").select("nome, slug, agendamento_online, whatsapp_auto, modelos, lembrete1_h, lembrete2_h").eq("owner_id", owner).maybeSingle();
+  const { data: perfil } = await admin.from("perfil").select("nome, slug, agendamento_online, whatsapp_auto, modelos, lembrete1_h, lembrete2_h, cobranca_h").eq("owner_id", owner).maybeSingle();
   const textos = (perfil?.modelos?.textos || {}) as Record<string, string>;
   const link = perfil?.agendamento_online && perfil?.slug ? SITE + perfil.slug : "";
   // "Duda Macena" → "Studio Duda Macena" (se o nome do perfil já diz Studio/Salão/Espaço…, fica como está)
@@ -57,7 +58,7 @@ Deno.serve(async (req) => {
     return json(200, { ligado: !!perfil?.whatsapp_auto, auto_resposta: preencher(textos.auto_resposta || PADRAO.auto_resposta, { saudacao: "{saudacao}" }) }); // o robô põe a saudação na hora de enviar
   }
   if (corpo.acao === "pendentes") {
-    if (perfil?.whatsapp_auto) { await gerarLembretes(); await pedirAvaliacoes(); }
+    if (perfil?.whatsapp_auto) { await gerarLembretes(); await pedirAvaliacoes(); await lembrarPagamentos(); }
     // devolve à fila o que ficou "enviando" por mais de 5 min (robô caiu no meio)
     await admin.from("fila_whatsapp").update({ status: "pendente" }).eq("owner_id", owner).eq("status", "enviando")
       .lt("criado_em", new Date(Date.now() - 5 * 60e3).toISOString());
@@ -311,6 +312,37 @@ Deno.serve(async (req) => {
         texto: ((t) => t.includes(v.link_confirmar) ? t
           : a.status === "agendado" ? t + " Confirme ou cancele aqui: " + v.link_confirmar
           : tipo === "lembrete24" ? t + " Se precisar cancelar: " + v.link_cancelar : t)(preencher(textos[tipo] || PADRAO[tipo], v)), tipo, agendamento_id: a.id });
+    }
+  }
+  // Lembrete de pagamento: X horas (Ajustes, padrão 5h; 0 = desligado) depois do fim de um atendimento
+  // CONCLUÍDO que ficou com valor em aberto. Uma vez só; não sai se a profissional já cobrou pelo botão,
+  // se combinou pagar numa data que ainda não chegou, nem entre 21h e 8h (sai às 8h).
+  // Só olha atendimentos que venceram nas últimas 14h, para não cobrar de uma vez coisas antigas.
+  async function lembrarPagamentos() {
+    const h = Number(perfil?.cobranca_h ?? 5); if (!h) return;
+    const agora = Date.now();
+    const horaLocal = Number(fmt(new Date(), { hour: "2-digit", hour12: false })) % 24;
+    if (horaLocal >= 21 || horaLocal < 8) return;
+    const { data: ags } = await admin.from("agendamentos")
+      .select("id, inicio, fim, valor, servico_nome, pagar_ate, clientes(nome, telefone), pagamentos(valor)")
+      .eq("owner_id", owner).eq("status", "concluido").is("cobranca_auto_em", null).gt("valor", 0)
+      .lt("fim", new Date(agora - h * 3600e3).toISOString()).gt("fim", new Date(agora - (h + 14) * 3600e3).toISOString()).limit(20);
+    const hoje = fmt(new Date(), { year: "numeric", month: "2-digit", day: "2-digit" }).split("/").reverse().join("-");
+    for (const a of ags || []) {
+      // deno-lint-ignore no-explicit-any
+      const x = a as any; const cli = x.clientes; if (!cli?.telefone) continue;
+      if (a.pagar_ate && a.pagar_ate > hoje) continue; // combinou pagar depois
+      const pago = (x.pagamentos || []).reduce((s: number, p: { valor: number }) => s + Number(p.valor || 0), 0);
+      const falta = Math.round((Number(a.valor) - pago) * 100) / 100;
+      if (falta <= 0) continue;
+      const { data: marcou } = await admin.from("agendamentos").update({ cobranca_auto_em: new Date().toISOString() })
+        .eq("id", a.id).is("cobranca_auto_em", null).select("id");
+      if (!marcou?.length) continue;
+      await admin.from("fila_whatsapp").insert({ owner_id: owner, telefone: cli.telefone, tipo: "cobranca", agendamento_id: a.id,
+        texto: preencher(textos.cobranca || PADRAO.cobranca, { nome: String(cli.nome || "").split(" ")[0], servico: a.servico_nome,
+          data: fmt(new Date(a.inicio), { day: "2-digit", month: "2-digit", year: "numeric" }), dia: fmt(new Date(a.inicio), { day: "2-digit", month: "2-digit" }),
+          hora: fmt(new Date(a.inicio), { hour: "2-digit", minute: "2-digit" }),
+          valor: falta.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) }) });
     }
   }
   // Pedido de avaliação: 1h depois do fim de um atendimento CONCLUÍDO (até 3 dias depois), uma vez só.
