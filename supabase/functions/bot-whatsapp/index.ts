@@ -58,6 +58,8 @@ Deno.serve(async (req) => {
   }
   const { data: perfil } = await admin.from("perfil").select("nome, slug, agendamento_online, whatsapp_auto, modelos, lembrete1_h, lembrete2_h, cobranca_h").eq("owner_id", owner).maybeSingle();
   const textos = (perfil?.modelos?.textos || {}) as Record<string, string>;
+  // mensagens desligadas pela profissional em Mensagens prontas: o robô não manda
+  const desligadas = new Set<string>(Array.isArray(perfil?.modelos?.desligadas) ? perfil.modelos.desligadas : []);
   const link = perfil?.agendamento_online && perfil?.slug ? SITE + perfil.slug : "";
   // "Duda Macena" → "Studio Duda Macena" (se o nome do perfil já diz Studio/Salão/Espaço…, fica como está)
   const nomeDoStudio = (n: string) => !n ? "studio" : /^(studio|est[uú]dio|sal[aã]o|espa[cç]o|ateli[eê]|cl[ií]nica|barbearia)\b/i.test(n) ? n : `Studio ${n}`;
@@ -95,7 +97,7 @@ Deno.serve(async (req) => {
     return json(200, { ok: true });
   }
   if (corpo.acao === "config") {
-    return json(200, { ligado: !!perfil?.whatsapp_auto, auto_resposta: preencher(textos.auto_resposta || PADRAO.auto_resposta, { saudacao: "{saudacao}" }) }); // o robô põe a saudação na hora de enviar
+    return json(200, { ligado: !!perfil?.whatsapp_auto && !desligadas.has("auto_resposta"), auto_resposta: preencher(textos.auto_resposta || PADRAO.auto_resposta, { saudacao: "{saudacao}" }) }); // o robô põe a saudação na hora de enviar
   }
   if (corpo.acao === "pendentes") {
     if (perfil?.whatsapp_auto) { await gerarLembretes(); await pedirAvaliacoes(); await lembrarPagamentos(); }
@@ -105,8 +107,9 @@ Deno.serve(async (req) => {
     const { data } = await admin.from("fila_whatsapp").select("id, telefone, texto, tentativas, tipo, agendamento_id")
       .eq("owner_id", owner).eq("status", "pendente").order("criado_em").limit(10);
     // a mesma mensagem do mesmo horário nunca sai duas vezes (ex.: tocou "Confirmar" duas vezes)
-    const vistos = new Set<string>(), duplicadas: string[] = [], enviar = [];
+    const vistos = new Set<string>(), duplicadas: string[] = [], desligouIds: string[] = [], enviar = [];
     for (const m of data || []) {
+      if (m.tipo && desligadas.has(m.tipo)) { desligouIds.push(m.id); continue; }
       if (m.agendamento_id && m.tipo) {
         const k = m.agendamento_id + "|" + m.tipo;
         const { count } = await admin.from("fila_whatsapp").select("id", { count: "exact", head: true })
@@ -117,6 +120,7 @@ Deno.serve(async (req) => {
       enviar.push(m);
     }
     if (duplicadas.length) await admin.from("fila_whatsapp").update({ status: "erro", erro: "duplicada (não enviada)" }).in("id", duplicadas);
+    if (desligouIds.length) await admin.from("fila_whatsapp").update({ status: "erro", erro: "mensagem desligada em Mensagens prontas" }).in("id", desligouIds);
     const ids = enviar.map((m) => m.id);
     if (ids.length) await admin.from("fila_whatsapp").update({ status: "enviando" }).in("id", ids);
     return json(200, { mensagens: enviar.map(({ id, telefone, texto, tentativas }) => ({ id, telefone, texto, tentativas })) });
@@ -145,7 +149,7 @@ Deno.serve(async (req) => {
     return json(200, { ok: true });
   }
   if (corpo.acao === "conversa") {
-    if (!perfil?.whatsapp_auto) return json(200, { respostas: [], estado: null });
+    if (!perfil?.whatsapp_auto || desligadas.has("auto_resposta")) return json(200, { respostas: [], estado: null });
     return json(200, await conversar(String(corpo.texto || ""), corpo.estado || null, String(corpo.telefone || ""), String(corpo.nome || "")));
   }
   return json(400, { erro: "acao" });
@@ -340,7 +344,7 @@ Deno.serve(async (req) => {
       let tipo: "lembrete24" | "lembrete5" | null = null;
       if (perto < 999 && !a.lembrete5_em && falta <= perto * 3600e3) tipo = "lembrete5";
       else if (longe && !a.lembrete24_em && !a.lembrete5_em && falta <= longe * 3600e3) tipo = "lembrete24";
-      if (!tipo) continue;
+      if (!tipo || desligadas.has(tipo)) continue;
       // marca primeiro (evita duplicar se duas chamadas chegarem juntas); o lembrete5 marca os dois
       const marca = tipo === "lembrete5" ? { lembrete5_em: new Date().toISOString(), lembrete24_em: a.lembrete24_em || new Date().toISOString() }
                                          : { lembrete24_em: new Date().toISOString() };
@@ -359,7 +363,7 @@ Deno.serve(async (req) => {
   // se combinou pagar numa data que ainda não chegou, nem entre 21h e 8h (sai às 8h).
   // Só olha atendimentos que venceram nas últimas 14h, para não cobrar de uma vez coisas antigas.
   async function lembrarPagamentos() {
-    const h = Number(perfil?.cobranca_h ?? 5); if (!h) return;
+    const h = Number(perfil?.cobranca_h ?? 5); if (!h || desligadas.has("cobranca")) return;
     const agora = Date.now();
     const horaLocal = Number(fmt(new Date(), { hour: "2-digit", hour12: false })) % 24;
     if (horaLocal >= 21 || horaLocal < 8) return;
@@ -387,6 +391,7 @@ Deno.serve(async (req) => {
   }
   // Pedido de avaliação: 1h depois do fim de um atendimento CONCLUÍDO (até 3 dias depois), uma vez só.
   async function pedirAvaliacoes() {
+    if (desligadas.has("avaliacao")) return;
     const agora = Date.now();
     const horaLocal = Number(fmt(new Date(), { hour: "2-digit", hour12: false })) % 24;
     if (horaLocal >= 21 || horaLocal < 8) return;

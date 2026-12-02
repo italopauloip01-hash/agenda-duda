@@ -1498,7 +1498,7 @@ textarea.form-input.big{resize:none;line-height:1.35;min-height:62px;overflow:hi
 <div class="modal-overlay" id="modelosDrawer"><div class="drawer">
   <div class="drawer-handle"></div>
   <div class="drawer-title">Mensagens prontas</div>
-  <div class="drawer-subtitle">Todas as mensagens num lugar só. Toque para editar. Palavras entre chaves, como {nome}, viram os dados da cliente na hora de enviar.</div>
+  <div class="drawer-subtitle">Todas as mensagens num lugar só. Toque para editar. Palavras entre chaves, como {nome}, viram os dados da cliente na hora de enviar. A chavinha nas mensagens do robô liga ou desliga o envio automático de cada uma.</div>
   <div id="modelosCampos"></div>
   <button class="btn btn-primary" style="margin-top:4px" onclick="novaMensagem()">Nova mensagem</button>
   <button class="btn btn-ghost btn-sm" id="modelosRestaurar" style="margin-top:8px" onclick="restaurarOcultas()" hidden>Trazer de volta as mensagens removidas</button>
@@ -1587,7 +1587,7 @@ let INVENTORY = [];
 let EXPENSES = [];
 let AVALIACOES = [];
 // versão do app — sobe sozinha a cada publicação (tools/publicar.ps1); mostrada em Ajustes → Sobre o sistema
-const VERSAO_APP='3.83'; const VERSAO_DATA='01/12/2026 21:42';
+const VERSAO_APP='3.84'; const VERSAO_DATA='01/12/2026 22:19';
 let NOTIFS = [];
 let BLOQUEIOS = [];
 let FIN_DATA = {semana:null, mes:null, ano:null};
@@ -2273,7 +2273,7 @@ async function mostrarMensagensWhats(apptId){
   const el=document.getElementById('detWhats'); if(!el||!USER) return;
   const {data}=await sb.from('fila_whatsapp').select('tipo,status,erro,criado_em,enviado_em').eq('agendamento_id',apptId).order('criado_em');
   if(document.getElementById('detWhats')!==el) return;
-  const nomes={confirmacao:'confirmação',pedir_confirmacao:'pedido de confirmação',lembrete:'lembrete',remarcado:'remarcação',cancelado:'cancelamento',avaliacao:'pedido de avaliação'};
+  const nomes={confirmacao:'confirmação',pedir_confirmacao:'pedido de confirmação',lembrete:'lembrete',remarcado:'remarcação',cancelado:'cancelamento',cancelamento:'cancelamento',recusado:'pedido recusado',avaliacao:'pedido de avaliação',lembrete24:'lembrete 1',lembrete5:'lembrete 2',cobranca:'lembrete de pagamento',pedido_recebido:'pedido recebido'};
   const h=d=>new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   el.innerHTML=!data?.length?'WhatsApp do robô: nenhuma mensagem foi para a fila deste horário.'
     :'WhatsApp do robô:<br>'+data.map(m=>`• ${esc(nomes[m.tipo]||m.tipo||'mensagem')}: ${m.status==='enviado'?`✓ enviada ${h(m.enviado_em||m.criado_em)}`:m.status==='erro'?`✖ não saiu (${esc(m.erro||'erro')})`:`⏳ esperando o robô (desde ${h(m.criado_em)})`}`).join('<br>');
@@ -3719,8 +3719,19 @@ const VARIAVEIS=[['{saudacao}','bom dia / boa tarde / boa noite'],['{nome}','nom
 function modelosCfg(){
   const m=PERFIL.modelos||{};
   // formato antigo: {lembrete:'...', cobranca:'...'}
-  if(!m.textos&&!m.extras){const textos={};Object.entries(m).forEach(([k,v])=>{if(typeof v==='string')textos[k]=v});return {textos,extras:[],ocultas:[]}}
-  return {textos:m.textos||{},extras:m.extras||[],ocultas:m.ocultas||[]};
+  if(!m.textos&&!m.extras){const textos={};Object.entries(m).forEach(([k,v])=>{if(typeof v==='string')textos[k]=v});return {textos,extras:[],ocultas:[],desligadas:[]}}
+  return {textos:m.textos||{},extras:m.extras||[],ocultas:m.ocultas||[],desligadas:m.desligadas||[]};
+}
+// Mensagens que o robô manda sozinho: cada uma pode ser ligada/desligada (perfil.modelos.desligadas).
+// Desligada = o robô não manda; nos avisos do app (marcar, confirmar, remarcar, cancelar, recusar)
+// o app pergunta se você quer mandar, como quando o robô está desligado. O servidor também confere.
+const ROBO_AUTO=['pedir_confirmacao','confirmacao','remarcado','cancelamento','recusado','pedido_recebido','lembrete24','lembrete5','avaliacao','cobranca','auto_resposta'];
+const msgDesligada=id=>modelosCfg().desligadas.includes(id);
+async function ligarMensagem(id,ligar){
+  const c=modelosCfg();
+  c.desligadas=c.desligadas.filter(x=>x!==id); if(!ligar) c.desligadas.push(id);
+  if(await gravarModelos(c)){renderMensagens();toast(ligar?'O robô vai mandar esta mensagem':'O robô não vai mais mandar esta mensagem')}
+  else renderMensagens();
 }
 function todasMensagens(){
   const c=modelosCfg();
@@ -3762,10 +3773,12 @@ function renderMensagens(){
   const lista=todasMensagens();
   el.innerHTML=lista.map(m=>{
     const aberta=msgAberta===m.id;
-    return `<div class="card" style="margin-bottom:8px;padding:14px 16px">
+    const auto=ROBO_AUTO.includes(m.id), off=auto&&msgDesligada(m.id);
+    return `<div class="card" style="margin-bottom:8px;padding:14px 16px${off?';opacity:.75':''}">
       <div style="display:flex;align-items:center;gap:8px;cursor:pointer" onclick="msgAberta=${aberta?'null':`'${m.id}'`};renderMensagens()">
-        <div style="flex:1;min-width:0"><div style="font-weight:500">${esc(m.titulo)}${m.editada?' <span class="badge badge-neutral">editada</span>':''}${!m.padrao?' <span class="badge badge-info">sua</span>':''}</div>
+        <div style="flex:1;min-width:0"><div style="font-weight:500">${esc(m.titulo)}${m.editada?' <span class="badge badge-neutral">editada</span>':''}${!m.padrao?' <span class="badge badge-info">sua</span>':''}${off?' <span class="badge badge-warn">robô não manda</span>':''}</div>
         ${aberta?'':`<div class="client-sub" style="margin-top:3px">${esc(m.texto)}</div>`}</div>
+        ${auto?`<label class="toggle" title="O robô manda esta mensagem sozinho" onclick="event.stopPropagation()"><input type="checkbox" ${off?'':'checked'} onchange="ligarMensagem('${m.id}',this.checked)"><div class="toggle-track"></div></label>`:''}
         <span class="chevron" style="transform:rotate(${aberta?90:0}deg);transition:transform .2s">›</span>
       </div>
       ${aberta?`<div style="margin-top:12px">
@@ -3981,7 +3994,7 @@ async function avisarCliente(tipo,apptId){
   }
   // robô ligado: vai direto para a fila, sem precisar tocar em nada
   await carregarBot().catch(()=>{});
-  if(botAtivo()){
+  if(botAtivo()&&!msgDesligada(tipo)){ // desligada em Mensagens prontas: o app pergunta, como sem robô
     const {error}=await sb.from('fila_whatsapp').insert({telefone:normTel(a.phone),texto:textoAviso(tipo,a),tipo,agendamento_id:a.id});
     if(!error){toast(`${AVISO_TITULO[tipo]} — o robô vai avisar ${a.name.split(' ')[0]} no WhatsApp`);return}
     console.error(error);
