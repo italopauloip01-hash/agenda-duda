@@ -1587,7 +1587,7 @@ let INVENTORY = [];
 let EXPENSES = [];
 let AVALIACOES = [];
 // versão do app — sobe sozinha a cada publicação (tools/publicar.ps1); mostrada em Ajustes → Sobre o sistema
-const VERSAO_APP='3.84'; const VERSAO_DATA='01/12/2026 22:19';
+const VERSAO_APP='3.85'; const VERSAO_DATA='01/12/2026 22:20';
 let NOTIFS = [];
 let BLOQUEIOS = [];
 let FIN_DATA = {semana:null, mes:null, ano:null};
@@ -3898,7 +3898,8 @@ async function copiarCodigo(){
 function blocoVinculo(online){
   if(!BOT.liberado) return `<div class="toggle-sub" style="padding:10px 0">O robô do WhatsApp ainda não foi liberado para a sua conta. Fale com o suporte do Bellisa para liberar.</div>`;
   if(BOT.pedido==='desconectar') return `<div class="toggle-sub" style="padding:10px 0">⏳ Desconectando o seu WhatsApp…</div>`;
-  if(online&&!BOT.pedido&&!vinculoTimer) return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+  if(online&&!BOT.pedido&&!vinculoTimer) return `${PERFIL.whatsapp_auto?'':`<div class="pick-sub" style="color:var(--danger,#c0392b);margin:8px 0 0">⚠️ Conectado, mas o <b>Envio automático</b> (logo abaixo) está desligado: o robô não responde as clientes nem manda lembretes. Ligue para ele começar a trabalhar.</div>`}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
     <button class="btn btn-ghost btn-sm" onclick="if(confirm('Gerar um código novo e vincular o WhatsApp de novo?\\n\\nUse se o robô parou de responder as clientes.'))conectarWhats(BOT.numero)">Vincular de novo</button>
     <button class="btn btn-ghost btn-sm" onclick="desconectarWhats()">Desconectar</button></div>`;
   // pediu há pouco e o código ainda não veio; passou de 90 s sem resposta = o computador do robô está desligado
