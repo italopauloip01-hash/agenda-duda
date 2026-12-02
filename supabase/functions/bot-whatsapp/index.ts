@@ -1,5 +1,8 @@
 // Ponte entre o robô do WhatsApp (no computador ou servidor) e a fila de mensagens.
 // O robô manda o header x-bot-key; aqui comparamos o SHA-256 com config_privada('bot_key_hash:<owner_id>').
+// Robô de várias contas: x-robo-key (hash em config_privada 'robo_mestre_hash') + x-owner (conta liberada).
+// POST {acao:'contas'} (só chave mestra)   → contas liberadas e pedidos do app (parear/desconectar)
+// POST {acao:'pedido_atendido', pedido_em} · {acao:'codigo', codigo} · {acao:'erro', erro} → vínculo pelo app
 // POST {acao:'status', conectado, numero}   → atualiza whatsapp_bot (o app mostra conectado/desligado)
 // POST {acao:'config'}                       → texto da resposta automática e se o robô está ligado no app
 // POST {acao:'pendentes'}                    → gera os lembretes e devolve até 10 mensagens
@@ -25,14 +28,34 @@ const fmt = (d: Date, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json(405, { erro: "metodo" });
-  const chave = req.headers.get("x-bot-key") || "";
-  if (chave.length < 32) return json(401, { erro: "chave" });
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  const { data: cfg } = await admin.from("config_privada").select("chave").like("chave", "bot_key_hash:%")
-    .eq("valor", await sha256(chave)).maybeSingle();
-  if (!cfg) return json(401, { erro: "chave" });
-  const owner = cfg.chave.split(":")[1];
   const corpo = await req.json().catch(() => ({}));
+  let owner = "";
+  const mestre = req.headers.get("x-robo-key") || "";
+  if (mestre) {
+    // Robô de várias contas: chave mestra (hash em config_privada 'robo_mestre_hash') + x-owner da conta.
+    // Só atende contas liberadas (whatsapp_bot.liberado).
+    if (mestre.length < 32) return json(401, { erro: "chave" });
+    const { data: m } = await admin.from("config_privada").select("chave").eq("chave", "robo_mestre_hash")
+      .eq("valor", await sha256(mestre)).maybeSingle();
+    if (!m) return json(401, { erro: "chave" });
+    if (corpo.acao === "contas") {
+      const { data } = await admin.from("whatsapp_bot").select("owner_id, conectado, pedido, pedido_numero, pedido_em").eq("liberado", true);
+      return json(200, { contas: data || [] });
+    }
+    const conta = String(req.headers.get("x-owner") || "");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(conta)) return json(400, { erro: "conta" });
+    const { data: b } = await admin.from("whatsapp_bot").select("liberado").eq("owner_id", conta).maybeSingle();
+    if (!b?.liberado) return json(403, { erro: "conta nao liberada" });
+    owner = conta;
+  } else {
+    const chave = req.headers.get("x-bot-key") || "";
+    if (chave.length < 32) return json(401, { erro: "chave" });
+    const { data: cfg } = await admin.from("config_privada").select("chave").like("chave", "bot_key_hash:%")
+      .eq("valor", await sha256(chave)).maybeSingle();
+    if (!cfg) return json(401, { erro: "chave" });
+    owner = cfg.chave.split(":")[1];
+  }
   const { data: perfil } = await admin.from("perfil").select("nome, slug, agendamento_online, whatsapp_auto, modelos, lembrete1_h, lembrete2_h, cobranca_h").eq("owner_id", owner).maybeSingle();
   const textos = (perfil?.modelos?.textos || {}) as Record<string, string>;
   const link = perfil?.agendamento_online && perfil?.slug ? SITE + perfil.slug : "";
@@ -44,7 +67,8 @@ Deno.serve(async (req) => {
 
   if (corpo.acao === "status") {
     const numero = corpo.numero ? String(corpo.numero).replace(/\D/g, "").slice(0, 15) : null;
-    await admin.from("whatsapp_bot").upsert({ owner_id: owner, conectado: !!corpo.conectado, numero, visto_em: new Date().toISOString() });
+    await admin.from("whatsapp_bot").upsert({ owner_id: owner, conectado: !!corpo.conectado, numero, visto_em: new Date().toISOString(),
+      ...(corpo.conectado ? { codigo: null, codigo_em: null, erro: null } : {}) });
     // o WhatsApp do studio (botão do site, mensagens) passa a ser sempre o número vinculado ao robô.
     // No Brasil o WhatsApp às vezes guarda o celular sem o 9: 55 33 9828-9160 → 55 33 9 9828-9160
     if (corpo.conectado && numero) {
@@ -52,6 +76,22 @@ Deno.serve(async (req) => {
       const completo = m ? `55${m[1]}9${m[2]}` : numero;
       await admin.from("perfil").update({ whatsapp: completo }).eq("owner_id", owner).or(`whatsapp.is.null,whatsapp.neq.${completo}`);
     }
+    return json(200, { ok: true });
+  }
+  // ── Vincular pelo app (robô de várias contas) ──
+  if (corpo.acao === "pedido_atendido") {
+    // limpa só o pedido que o robô viu (se ela pediu outro nesse meio tempo, fica o novo)
+    await admin.from("whatsapp_bot").update({ pedido: null }).eq("owner_id", owner).eq("pedido_em", String(corpo.pedido_em || ""));
+    return json(200, { ok: true });
+  }
+  if (corpo.acao === "codigo") {
+    const codigo = String(corpo.codigo || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!/^[A-Z0-9]{8}$/.test(codigo)) return json(400, { erro: "codigo" });
+    await admin.from("whatsapp_bot").update({ codigo, codigo_em: new Date().toISOString(), erro: null }).eq("owner_id", owner);
+    return json(200, { ok: true });
+  }
+  if (corpo.acao === "erro") {
+    await admin.from("whatsapp_bot").update({ erro: String(corpo.erro || "").slice(0, 200) || null, codigo: null, codigo_em: null }).eq("owner_id", owner);
     return json(200, { ok: true });
   }
   if (corpo.acao === "config") {

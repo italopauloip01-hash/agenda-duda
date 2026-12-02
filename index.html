@@ -1587,7 +1587,7 @@ let INVENTORY = [];
 let EXPENSES = [];
 let AVALIACOES = [];
 // versão do app — sobe sozinha a cada publicação (tools/publicar.ps1); mostrada em Ajustes → Sobre o sistema
-const VERSAO_APP='3.82'; const VERSAO_DATA='28/11/2026 21:41';
+const VERSAO_APP='3.83'; const VERSAO_DATA='01/12/2026 21:42';
 let NOTIFS = [];
 let BLOQUEIOS = [];
 let FIN_DATA = {semana:null, mes:null, ano:null};
@@ -3834,21 +3834,95 @@ const AVISO_TITULO={pedir_confirmacao:'Horário marcado',confirmacao:'Horário c
 // ── Robô do WhatsApp: situação e envio automático ──────────────────
 let BOT={conectado:false,numero:null,visto:null};
 const botAtivo=()=>!!PERFIL.whatsapp_auto&&BOT.conectado&&BOT.visto&&(Date.now()-BOT.visto<3*60e3);
+async function lerBot(){
+  const {data}=await sb.from('whatsapp_bot').select('conectado,numero,visto_em,liberado,pedido,pedido_em,codigo,codigo_em,erro').maybeSingle();
+  const t=x=>x?new Date(x).getTime():null;
+  BOT={conectado:!!data?.conectado,numero:data?.numero||null,visto:t(data?.visto_em),liberado:!!data?.liberado,
+    pedido:data?.pedido||null,pedidoEm:t(data?.pedido_em),codigo:data?.codigo||null,codigoEm:t(data?.codigo_em),erro:data?.erro||null};
+}
 async function carregarBot(){
-  const {data}=await sb.from('whatsapp_bot').select('conectado,numero,visto_em').maybeSingle();
-  BOT={conectado:!!data?.conectado,numero:data?.numero||null,visto:data?.visto_em?new Date(data.visto_em).getTime():null};
+  await lerBot();
   renderBotCard(); renderConfig(); renderAlerts(); // a linha "Robô do WhatsApp" em Ajustes e o aviso no início mostram a situação
+}
+// ── Conectar o WhatsApp pelo app ──
+// O app pede (robo_conectar); o robô do computador gera o código e grava; o app mostra o código para
+// digitar no celular e fica conferindo até conectar (a cada 3 s, por no máximo 6 min).
+let vinculoTimer=null, vinculoDesde=0;
+const botOnline=()=>BOT.conectado&&BOT.visto&&(Date.now()-BOT.visto<3*60e3);
+const codigoValido=()=>BOT.codigo&&BOT.codigoEm&&Date.now()-BOT.codigoEm<5*60e3;
+function acompanharVinculo(){
+  clearInterval(vinculoTimer); vinculoDesde=Date.now();
+  vinculoTimer=setInterval(async()=>{
+    try{await lerBot()}catch(e){return}
+    const pronto=botOnline()&&!BOT.pedido&&BOT.visto>vinculoDesde-5e3;
+    if(pronto||BOT.erro||Date.now()-vinculoDesde>6*60e3||(!BOT.codigo&&Date.now()-vinculoDesde>90e3)){
+      clearInterval(vinculoTimer); vinculoTimer=null;
+      if(pronto) toast('✅ WhatsApp conectado! O robô já está funcionando');
+      carregarBot();
+    } else renderBotCard();
+  },3e3);
+}
+async function conectarWhats(numero){
+  const n=normTel(numero||document.getElementById('botNumero')?.value||'');
+  // aqui vale também sem o 9: alguns WhatsApp antigos são registrados assim (ex.: 55 33 9828-9160)
+  const e=n&&/^55[1-9][1-9][6-9]\d{7}$/.test(n)?null:erroTel(n);
+  if(e){toast(e);return}
+  const {data,error}=await sb.rpc('robo_conectar',{p_numero:n});
+  if(error||data?.erro){toast(error?error.message:data.erro);return}
+  BOT.pedido='parear'; BOT.pedidoEm=Date.now(); BOT.codigo=null; BOT.erro=null; BOT.conectado=false;
+  renderBotCard(); acompanharVinculo();
+}
+async function desconectarWhats(){
+  if(!confirm('Desconectar o seu WhatsApp do robô?\n\nO robô para de mandar lembretes e de responder as clientes até você conectar de novo.')) return;
+  const {data,error}=await sb.rpc('robo_desconectar');
+  if(error||data?.erro){toast(error?error.message:data.erro);return}
+  toast('Desconectando… leva alguns segundos'); BOT.pedido='desconectar'; renderBotCard();
+  setTimeout(()=>carregarBot().catch(()=>{}),15e3);
+}
+async function copiarCodigo(){
+  try{await navigator.clipboard.writeText(BOT.codigo);toast('Código copiado')}catch(e){toast('Código: '+BOT.codigo)}
+}
+function blocoVinculo(online){
+  if(!BOT.liberado) return `<div class="toggle-sub" style="padding:10px 0">O robô do WhatsApp ainda não foi liberado para a sua conta. Fale com o suporte do Bellisa para liberar.</div>`;
+  if(BOT.pedido==='desconectar') return `<div class="toggle-sub" style="padding:10px 0">⏳ Desconectando o seu WhatsApp…</div>`;
+  if(online&&!BOT.pedido&&!vinculoTimer) return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+    <button class="btn btn-ghost btn-sm" onclick="if(confirm('Gerar um código novo e vincular o WhatsApp de novo?\\n\\nUse se o robô parou de responder as clientes.'))conectarWhats(BOT.numero)">Vincular de novo</button>
+    <button class="btn btn-ghost btn-sm" onclick="desconectarWhats()">Desconectar</button></div>`;
+  // pediu há pouco e o código ainda não veio; passou de 90 s sem resposta = o computador do robô está desligado
+  const esperando=(BOT.pedido==='parear'||vinculoTimer)&&!BOT.erro&&BOT.pedidoEm&&Date.now()-BOT.pedidoEm<90e3;
+  if(!esperando&&!BOT.erro&&BOT.pedido==='parear'&&!codigoValido()) BOT.erro='O robô não respondeu ao pedido (o computador dele pode estar desligado). Tente de novo daqui a pouco.';
+  if(codigoValido()&&!online){
+    const c=BOT.codigo.slice(0,4)+'-'+BOT.codigo.slice(4);
+    return `<div style="padding:10px 0">
+      <div class="toggle-label">Seu código de vinculação</div>
+      <div style="font-size:30px;font-weight:700;letter-spacing:4px;font-family:monospace;margin:8px 0">${esc(c)}</div>
+      <button class="btn btn-ghost btn-sm" onclick="copiarCodigo()">Copiar código</button>
+      <ol class="toggle-sub" style="margin:10px 0 0 18px;padding:0;line-height:1.6">
+        <li>No celular, abra o <b>WhatsApp</b> do studio</li>
+        <li>Toque em <b>⋮</b> (ou Configurações) → <b>Aparelhos conectados</b> → <b>Conectar aparelho</b></li>
+        <li>Toque em <b>Conectar com número de telefone</b> e digite o código acima</li>
+      </ol>
+      <div class="pick-sub" style="margin-top:8px">⏳ Aguardando você digitar o código… (vale por 5 minutos)</div></div>`;
+  }
+  if(esperando) return `<div class="toggle-sub" style="padding:10px 0">⏳ Gerando o seu código… leva até 30 segundos.</div>`;
+  return `<div style="padding:10px 0">
+    ${BOT.erro?`<div class="pick-sub" style="color:var(--danger,#c0392b);margin-bottom:8px">⚠️ ${esc(BOT.erro)}</div>`:''}
+    <div class="form-group" style="margin-bottom:8px"><label class="form-label">Número do WhatsApp do studio</label>
+      <input class="form-input" id="botNumero" inputmode="tel" placeholder="(33) 99999-9999" value="${esc(PERFIL.whatsapp?fmtTel(PERFIL.whatsapp):'')}"></div>
+    <button class="btn btn-primary btn-sm" onclick="conectarWhats()">Conectar meu WhatsApp</button>
+    <div class="pick-sub" style="margin-top:6px">Vai aparecer um código aqui para você digitar no WhatsApp do celular.</div></div>`;
 }
 // confere o robô a cada 2 min com o app aberto (o robô dá sinal a cada minuto)
 setInterval(()=>{if(USER&&navigator.onLine&&document.visibilityState==='visible')carregarBot().catch(()=>{})},120e3);
 function renderBotCard(){
   const el=document.getElementById('botCard'); if(!el) return;
-  const online=BOT.conectado&&BOT.visto&&(Date.now()-BOT.visto<3*60e3);
+  const online=botOnline();
   const visto=BOT.visto?new Date(BOT.visto).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'nunca';
   el.innerHTML=`
     <div class="toggle-row"><div class="toggle-info"><div class="toggle-label">${online?'Conectado':'Desligado'}</div>
-      <div class="toggle-sub">${online?'WhatsApp '+esc(fmtTel(BOT.numero||'')):'Visto por último: '+visto+'. O robô precisa estar rodando no computador.'}</div></div>
+      <div class="toggle-sub">${online?'WhatsApp '+esc(fmtTel(BOT.numero||'')):BOT.liberado&&!BOT.visto?'Conecte o WhatsApp do studio abaixo.':'Visto por último: '+visto+'.'}</div></div>
       <span class="badge ${online?'badge-ok':'badge-warn'}">${online?'Online':'Offline'}</span></div>
+    ${blocoVinculo(online)}
     <div class="toggle-row"><div class="toggle-info"><div class="toggle-label">Envio automático</div>
       <div class="toggle-sub">Confirmação, remarcação, cancelamento, lembretes antes do horário, lembrete de pagamento, e resposta automática (só conversas individuais, 1x por hora).</div></div>
       <label class="toggle"><input type="checkbox" ${PERFIL.whatsapp_auto?'checked':''} onchange="ligarBot(this.checked)"><div class="toggle-track"></div></label></div>
