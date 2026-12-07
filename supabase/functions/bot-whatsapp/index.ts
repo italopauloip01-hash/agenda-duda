@@ -187,6 +187,93 @@ Deno.serve(async (req) => {
       R.push("Prontinho! Já avisei e logo você recebe uma resposta por aqui 💖");
       return { respostas: R, estado: null, silenciar_min: 120 };
     }
+    // ── entende dia e horário escritos (não só o número da lista) ──
+    // "quero às 8h", "tem 8:30?", "mais cedo", "sábado", "amanhã às 14h", "dia 12"…
+    // Se o horário pedido não existe, explica e oferece os mais próximos (sem voltar para o menu).
+    const hm = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+    const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    const horaNoTexto = (): number | null => {
+      const m = t.match(/\b(\d{1,2})\s*(?:[:h]\s*(\d{2})\b|h(?:s|rs?|oras?)?\b)/) || t.match(/\b(?:as|das|pelas|umas|a partir das|depois das|antes das)\s+(\d{1,2})\b/) || t.match(/\b(\d{1,2})\s+(?:da|de)\s+(?:manha|tarde|noite)\b/);
+      if (!m) return null;
+      let h = Number(m[1]); const mi = Number(m[2] || 0);
+      if (h > 23 || mi > 59) return null;
+      if (/tarde|noite/.test(t) && h < 12) h += 12;
+      else if (h >= 1 && h <= 6 && !/manha/.test(t)) h += 12; // "às 3" num salão = 15h
+      return h * 60 + mi;
+    };
+    const svcAtual = () => servicos.find((x) => x.id === st.svc);
+    const durAtual = () => { const s = svcAtual(); return s ? s.duracao_min + (s.intervalo_min || 0) : 0; };
+    if (["dia", "hora", "confirmar"].includes(st.etapa) && quer(/outro dia|outra data|outros dias|trocar o dia|mudar o dia/)) {
+      const s = svcAtual(); if (s) return conversar(String(servicos.filter((x) => x.tipo === s.tipo).indexOf(s) + 1), { etapa: "servico", tipo: s.tipo }, telefone, nomeWa);
+    }
+    if (st.etapa === "dia" && st.dias?.length && !/^\s*\d{1,2}\s*$/.test(t)) {
+      const semana = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
+      const diaMes = (t.match(/\bdia\s+(\d{1,2})\b/) || t.match(/\b(\d{1,2})\/\d{1,2}\b/) || [])[1];
+      const sem = semana.findIndex((w) => t.includes(w));
+      const quer1 = quer(/\bhoje\b/) ? "hoje" : quer(/\bamanha\b/) ? "amanha" : null;
+      const pediuDia = !!(diaMes || sem >= 0 || quer1);
+      // deno-lint-ignore no-explicit-any
+      const idx = st.dias.findIndex((d: any) => {
+        const dow = new Date(`${d.data}T12:00:00-03:00`).getUTCDay();
+        const r = String(d.rotulo).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+        return (diaMes && Number(d.data.slice(8, 10)) === Number(diaMes)) || (sem >= 0 && dow === sem) || (quer1 && r === quer1);
+      });
+      const pedida = horaNoTexto();
+      if (idx >= 0) {
+        const r1 = await conversar(String(idx + 1), st, telefone, nomeWa);
+        if (pedida !== null && r1.estado?.etapa === "hora") return conversar(texto, r1.estado, telefone, nomeWa);
+        return r1;
+      }
+      // deno-lint-ignore no-explicit-any
+      const listaDias = st.dias.map((d: any, i: number) => `${i + 1}. ${d.rotulo}`).join("\n");
+      if (pediuDia) {
+        R.push(`Poxa, nesse dia não tenho horário livre 😔 Os dias com vaga são:\n\n${listaDias}\n\nResponda com o número do dia 😉`);
+        return fim(st);
+      }
+      if (pedida !== null) {
+        // pediu só o horário: procura em quais dos dias ele está livre
+        const com: string[] = []; const novos: unknown[] = [];
+        let primeiro: string | null = null;
+        for (const d of st.dias) {
+          const hs = (await diasLivres(durAtual(), d.data))[0]?.horas || [];
+          if (hs.includes(hhmm(pedida))) { com.push(d.rotulo); novos.push(d); }
+          if (hs[0] && (!primeiro || hm(hs[0]) < hm(primeiro))) primeiro = hs[0];
+        }
+        if (novos.length) {
+          R.push(`Às ${hhmm(pedida)} tenho vaga em:\n\n${com.map((r, i) => `${i + 1}. ${r}`).join("\n")}\n\nResponda com o número do dia 😉`);
+          return fim({ ...st, dias: novos, horaDesejada: pedida });
+        }
+        R.push(`Às ${hhmm(pedida)} não tenho vaga nos próximos dias 😔${primeiro && pedida < hm(primeiro) ? ` O horário mais cedo disponível é às *${primeiro}*.` : ""}\n\nEscolha o dia para ver os horários livres:\n\n${listaDias}`);
+        return fim(st);
+      }
+    }
+    if (["hora", "confirmar"].includes(st.etapa) && st.data) {
+      const n0 = Number(num || 0);
+      const soNumero = /^\s*\d{1,2}\s*$/.test(t);
+      // "8" sozinho quando a lista não tem item 8 = ela quis dizer 8 horas
+      const pedida = horaNoTexto() ?? (st.etapa === "hora" && soNumero && !st.horas?.[n0 - 1] && n0 >= 6 && n0 <= 21 ? n0 * 60 : null);
+      const cedo = !soNumero && quer(/mais cedo|cedinho|mais cedo|primeiro horario|logo cedo|de manha/);
+      const tarde = !soNumero && quer(/mais tarde|ultimo horario|fim do dia|final do dia|a tarde|de tarde|a noite/);
+      if (pedida !== null || cedo || tarde) {
+        const todas = (await diasLivres(durAtual(), st.data))[0]?.horas || [];
+        if (!todas.length) { R.push("Esse dia acabou de lotar 😔 Responda *outro dia* para ver as outras datas."); return fim({ ...st, etapa: "hora", horas: [] }); }
+        const primeira = todas[0], ultima = todas[todas.length - 1];
+        const insiste = (st.insiste || 0) + 1;
+        let msg: string, opcoes: string[];
+        if (pedida !== null) {
+          const alvo = hhmm(pedida);
+          if (todas.includes(alvo)) return conversar("1", { ...st, etapa: "hora", horas: [alvo], insiste: 0 }, telefone, nomeWa);
+          opcoes = [...todas].sort((a, b) => Math.abs(hm(a) - pedida) - Math.abs(hm(b) - pedida)).slice(0, 4).sort();
+          msg = pedida < hm(primeira) ? `Poxa, às ${alvo} não tenho 😔 ${st.rotulo} o primeiro horário livre é às *${primeira}*.`
+            : pedida > hm(ultima) ? `Poxa, às ${alvo} não tenho 😔 ${st.rotulo} o último horário livre é às *${ultima}*.`
+            : `Poxa, às ${alvo} já está ocupado 😔 Os horários mais próximos são:`;
+        } else if (cedo) { opcoes = todas.slice(0, 4); msg = `${st.rotulo} o horário mais cedo que tenho é às *${primeira}*.`; }
+        else { opcoes = todas.slice(-4); msg = `${st.rotulo} o último horário que tenho é às *${ultima}*.`; }
+        const extra = insiste >= 2 ? "\n\nEsses são os únicos horários livres nesse dia. Se precisar muito de outro horário, escreva *atendente* que eu chamo a profissional 😉" : "\n\nOu responda *outro dia* para ver outras datas.";
+        R.push(`${msg}\n\n${opcoes.map((h, i) => `${i + 1}. ${h}`).join("\n")}\n\nResponda com o número 😉${extra}`);
+        return fim({ ...st, etapa: "hora", horas: opcoes, insiste });
+      }
+    }
     // ── menu principal ──
     if (["menu", "inicio"].includes(st.etapa) || !num) {
       const op = num || (quer(/preco|valor|quanto|servic|catalog/) ? "2" : quer(/meus|cancel|desmarc|remarc/) ? "3" : quer(/endereco|onde|local|funciona/) ? "4" : quer(/agend|marc|horario|vaga/) ? "1" : "");
@@ -251,6 +338,11 @@ Deno.serve(async (req) => {
       const s = servicos.find((x) => x.id === st.svc); if (!s) return fim({ etapa: "menu" });
       const horas = (await diasLivres(s.duracao_min + (s.intervalo_min || 0), d.data))[0]?.horas || [];
       if (!horas.length) { R.push("Esse dia acabou de lotar 😔 Responda *menu* e vamos de novo."); return fim({ etapa: "menu" }); }
+      // ela já tinha dito o horário que queria ("tem às 8?") e escolheu um dia que tem: vai direto para confirmar
+      if (st.horaDesejada != null && horas.includes(`${String(Math.floor(st.horaDesejada / 60)).padStart(2, "0")}:${String(st.horaDesejada % 60).padStart(2, "0")}`)) {
+        const h = `${String(Math.floor(st.horaDesejada / 60)).padStart(2, "0")}:${String(st.horaDesejada % 60).padStart(2, "0")}`;
+        return conversar("1", { ...st, etapa: "hora", data: d.data, rotulo: d.rotulo, horas: [h], horaDesejada: null }, telefone, nomeWa);
+      }
       const mostra = horas.slice(0, 12);
       R.push(`${d.rotulo} — escolha o horário:\n\n` + mostra.map((h, i) => `${i + 1}. ${h}`).join("\n"));
       return fim({ ...st, etapa: "hora", data: d.data, rotulo: d.rotulo, horas: mostra });
