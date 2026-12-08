@@ -148,6 +148,41 @@ Deno.serve(async (req) => {
     }
     return json(200, { ok: true });
   }
+  // ── Comprovante: a cliente mandou foto ou PDF no WhatsApp ──
+  // Só conta se ela tem atendimento com valor em aberto (dos últimos 15 dias ou dos próximos 3).
+  // Guarda o arquivo, liga ao atendimento, segura a cobrança automática e avisa a profissional.
+  if (corpo.acao === "comprovante") {
+    const tel = String(corpo.telefone || "").replace(/\D/g, "");
+    const mime = String(corpo.mime || "");
+    const ext = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf" } as Record<string, string>)[mime];
+    if (!tel || !ext || !corpo.base64) return json(200, { ok: false, motivo: "sem dados" });
+    const com55 = [tel, tel.replace(/^55(\d{2})9(\d{8})$/, "55$1$2"), tel.replace(/^55(\d{2})(\d{8})$/, "55$19$2")];
+    const vars = [...com55, ...com55.map((v) => v.replace(/^55/, ""))]; // na agenda o número pode estar com ou sem o 55
+    const { data: cls } = await admin.from("clientes").select("id, nome").eq("owner_id", owner).in("telefone", [...new Set(vars)]);
+    if (!cls?.length) return json(200, { ok: false, motivo: "não é cliente" });
+    const { data: ags } = await admin.from("agendamentos").select("id, inicio, valor, servico_nome, cliente_id, pagamentos(valor)")
+      .in("cliente_id", cls.map((c) => c.id)).in("status", ["agendado", "confirmado", "concluido"]).gt("valor", 0)
+      .gt("inicio", new Date(Date.now() - 15 * 864e5).toISOString()).lt("inicio", new Date(Date.now() + 3 * 864e5).toISOString())
+      .order("inicio", { ascending: false });
+    // deno-lint-ignore no-explicit-any
+    const abertos = (ags || []).map((a: any) => ({ ...a, falta: Math.round((Number(a.valor) - (a.pagamentos || []).reduce((s: number, p: { valor: number }) => s + Number(p.valor || 0), 0)) * 100) / 100 })).filter((a) => a.falta > 0);
+    if (!abertos.length) return json(200, { ok: false, motivo: "nada em aberto" });
+    // o que já passou vem antes (é o que se cobra); senão, o próximo (sinal)
+    const a = abertos.find((x) => new Date(x.inicio).getTime() <= Date.now()) || abertos[abertos.length - 1];
+    const bytes = Uint8Array.from(atob(String(corpo.base64)), (c) => c.charCodeAt(0));
+    if (bytes.length > 8 * 1024 * 1024) return json(200, { ok: false, motivo: "grande demais" });
+    const caminho = `${owner}/${a.id}-${Date.now()}.${ext}`;
+    const { error: eUp } = await admin.storage.from("comprovantes").upload(caminho, bytes, { contentType: mime });
+    if (eUp) return json(500, { erro: "upload: " + eUp.message });
+    await admin.from("agendamentos").update({ comprovante: caminho, comprovante_em: new Date().toISOString() }).eq("id", a.id);
+    // segura a cobrança automática (se ainda não saiu)
+    await admin.from("agendamentos").update({ cobranca_auto_em: new Date().toISOString() }).eq("id", a.id).is("cobranca_auto_em", null);
+    const nome = String(cls.find((c) => c.id === a.cliente_id)?.nome || corpo.nome || "Uma cliente").split(" ")[0];
+    const reais = (v: number) => Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+    await admin.from("notificacoes").insert({ owner_id: owner, icone: "🧾", agendamento_id: a.id,
+      texto: `${nome} mandou um comprovante no WhatsApp (falta ${reais(a.falta)} — ${a.servico_nome} de ${fmt(new Date(a.inicio), { day: "2-digit", month: "2-digit" })}). Toque para ver e dar baixa.` });
+    return json(200, { ok: true, agendamento: a.id });
+  }
   if (corpo.acao === "conversa") {
     if (!perfil?.whatsapp_auto || desligadas.has("auto_resposta")) return json(200, { respostas: [], estado: null });
     return json(200, await conversar(String(corpo.texto || ""), corpo.estado || null, String(corpo.telefone || ""), String(corpo.nome || "")));

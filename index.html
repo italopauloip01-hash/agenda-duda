@@ -1587,7 +1587,7 @@ let INVENTORY = [];
 let EXPENSES = [];
 let AVALIACOES = [];
 // versão do app — sobe sozinha a cada publicação (tools/publicar.ps1); mostrada em Ajustes → Sobre o sistema
-const VERSAO_APP='3.85'; const VERSAO_DATA='01/12/2026 22:20';
+const VERSAO_APP='3.86'; const VERSAO_DATA='07/12/2026 21:56';
 let NOTIFS = [];
 let BLOQUEIOS = [];
 let FIN_DATA = {semana:null, mes:null, ano:null};
@@ -1872,6 +1872,7 @@ function mapAgend(r){
       dur:Math.round((f-i)/6e4),obs:r.observacoes,local:r.local,
       pagos,pago,falta:Math.max(0,Math.round((price-pago)*100)/100),
       pagarAte:r.pagar_ate?new Date(r.pagar_ate+'T12:00:00'):null,
+      comprovante:r.comprovante||null,comprovanteEm:r.comprovante_em?new Date(r.comprovante_em):null,
       lembreteEm:r.lembrete_enviado_em?new Date(r.lembrete_enviado_em):null,origem:r.origem};
 }
 // o banco entrega no máximo 1000 linhas por consulta: busca as clientes em lotes até acabar
@@ -2344,6 +2345,14 @@ function pagamentoHTML(a){
       ${linha('Pago',fmtR(a.pago),a.pago?'var(--ok)':'')}
       ${a.falta>0?linha(VENCIDO(a)?'Falta (vencido)':'Falta',fmtR(a.falta),EM_ABERTO(a)?'var(--danger)':''):''}
       <div class="rev-bar" style="margin:10px 0 4px"><div class="rev-fill" style="width:${pct}%;background:var(--ok)"></div></div>
+      ${a.comprovante?`
+        <div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--bg-subtle,rgba(0,0,0,.04));font-size:13.5px">
+          <div style="font-weight:500">🧾 Comprovante recebido no WhatsApp${a.comprovanteEm?` <span style="color:var(--fg-muted);font-weight:400">· ${a.comprovanteEm.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})} às ${hhmm(a.comprovanteEm)}</span>`:''}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+            <button class="btn btn-ghost btn-sm" onclick="verComprovante('${a.id}')">Ver comprovante</button>
+            ${a.falta>0&&ATIVOS(a)?`<button class="btn btn-primary btn-sm" onclick="baixaComprovante('${a.id}')">Marcar ${fmtR(a.falta)} como pago (Pix)</button>`:''}
+          </div>
+        </div>`:''}
       ${a.pagos.length?`<div style="margin-top:10px">${a.pagos.map(p=>`
         <div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--border);font-size:13.5px">
           <span style="flex:1"><span style="font-weight:500">${fmtR(p.valor)}</span> <span style="color:var(--fg-muted)">· ${FORMAS[p.forma]||p.forma} · ${p.em.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})}</span></span>
@@ -2372,6 +2381,21 @@ async function registrarPagamento(id){
   if(valor>a.falta+0.001&&!confirm(`O valor é maior que o que falta (${fmtR(a.falta)}). Registrar mesmo assim?`))return;
   try{await q(sb.from('pagamentos').insert({agendamento_id:id,valor,forma:document.getElementById('detPagForma').value}))}catch(e){return}
   toast(valor>=a.falta?'Pagamento quitado':'Pagamento registrado');
+  await reabrirDetalhe(id);
+}
+// comprovante que a cliente mandou no WhatsApp (o robô guarda no armazenamento privado)
+async function verComprovante(id){
+  const a=ALL_APPTS.find(x=>x.id===id);if(!a?.comprovante)return;
+  const w=window.open('','_blank'); // abre já no toque (o navegador bloqueia janela aberta depois de esperar)
+  const {data,error}=await sb.storage.from('comprovantes').createSignedUrl(a.comprovante,600);
+  if(error||!data?.signedUrl){if(w)w.close();toast('Não consegui abrir o comprovante');return}
+  if(w)w.location=data.signedUrl;else location.href=data.signedUrl;
+}
+async function baixaComprovante(id){
+  const a=ALL_APPTS.find(x=>x.id===id);if(!a||a.falta<=0)return;
+  if(!confirm(`Confirmar que ${a.name.split(' ')[0]} pagou ${fmtR(a.falta)} (Pix)?`))return;
+  try{await q(sb.from('pagamentos').insert({agendamento_id:id,valor:a.falta,forma:'pix',observacao:'Comprovante pelo WhatsApp'}))}catch(e){return}
+  toast('Pagamento quitado');
   await reabrirDetalhe(id);
 }
 async function apagarPagamento(pid,id){
@@ -5017,7 +5041,7 @@ function abrirAgendamentoPorId(id){
   return false;
 }
 // título do aviso conforme o tipo de notificação
-const tituloAviso=ic=>({'⭐':'Nova avaliação','⚠️':'Atenção','✅':'Horário confirmado','❌':'Horário cancelado'})[ic]||'Novo agendamento';
+const tituloAviso=ic=>({'⭐':'Nova avaliação','⚠️':'Atenção','✅':'Horário confirmado','❌':'Horário cancelado','🧾':'Comprovante recebido','💬':'Mensagem no WhatsApp'})[ic]||'Novo agendamento';
 function avisarNovo(n){
   somAviso();
   const sino=document.querySelector('.notif-badge')?.parentElement; if(sino){sino.classList.remove('sino-toca');void sino.offsetWidth;sino.classList.add('sino-toca')}
