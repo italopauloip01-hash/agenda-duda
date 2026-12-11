@@ -36,16 +36,21 @@ Deno.serve(async (req) => {
     // Robô de várias contas: chave mestra (hash em config_privada 'robo_mestre_hash') + x-owner da conta.
     // Só atende contas liberadas (whatsapp_bot.liberado).
     if (mestre.length < 32) return json(401, { erro: "chave" });
-    const { data: m } = await admin.from("config_privada").select("chave").eq("chave", "robo_mestre_hash")
+    // falha do banco ≠ "chave errada" / "nenhuma conta": responde 503 para o robô só tentar de novo
+    // (em 10/12 uma falha rápida devolveu lista vazia e o gerente parou todas as contas)
+    const { data: m, error: eM } = await admin.from("config_privada").select("chave").eq("chave", "robo_mestre_hash")
       .eq("valor", await sha256(mestre)).maybeSingle();
+    if (eM) return json(503, { erro: "banco indisponível" });
     if (!m) return json(401, { erro: "chave" });
     if (corpo.acao === "contas") {
-      const { data } = await admin.from("whatsapp_bot").select("owner_id, conectado, pedido, pedido_numero, pedido_em").eq("liberado", true);
-      return json(200, { contas: data || [] });
+      const { data, error } = await admin.from("whatsapp_bot").select("owner_id, conectado, pedido, pedido_numero, pedido_em").eq("liberado", true);
+      if (error || !data) return json(503, { erro: "banco indisponível" });
+      return json(200, { contas: data });
     }
     const conta = String(req.headers.get("x-owner") || "");
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(conta)) return json(400, { erro: "conta" });
-    const { data: b } = await admin.from("whatsapp_bot").select("liberado").eq("owner_id", conta).maybeSingle();
+    const { data: b, error: eB } = await admin.from("whatsapp_bot").select("liberado").eq("owner_id", conta).maybeSingle();
+    if (eB) return json(503, { erro: "banco indisponível" });
     if (!b?.liberado) return json(403, { erro: "conta nao liberada" });
     owner = conta;
   } else {
