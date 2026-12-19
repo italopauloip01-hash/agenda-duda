@@ -1587,7 +1587,8 @@ let INVENTORY = [];
 let EXPENSES = [];
 let AVALIACOES = [];
 // versão do app — sobe sozinha a cada publicação (tools/publicar.ps1); mostrada em Ajustes → Sobre o sistema
-const VERSAO_APP='3.86'; const VERSAO_DATA='07/12/2026 21:56';
+const VERSAO_APP='3.87'; const VERSAO_DATA='19/12/2026 14:48';
+const BOT_VIVO_MS=65*60e3; // o robô dá sinal de vida a cada 30 min (menos chamadas no Supabase); sem 2 sinais = desligado
 let NOTIFS = [];
 let BLOQUEIOS = [];
 let FIN_DATA = {semana:null, mes:null, ano:null};
@@ -2203,7 +2204,7 @@ function renderAlerts() {
     h+=`<div class="alert alert-info"><span style="flex:1">🔔 Ative as notificações para saber na hora quando chegar um agendamento.</span><button class="btn btn-primary btn-sm" style="width:auto;padding:6px 12px" onclick="ativarNotificacoes()">Ativar</button></div>`;
   const pedidos=ALL_APPTS.filter(PEND).sort((x,y)=>x.ini-y.ini);
   // robô do WhatsApp parou de dar sinal (o computador desligou, caiu a internet ou deu erro)
-  if(PERFIL.whatsapp_auto&&BOT.visto&&!(BOT.conectado&&Date.now()-BOT.visto<3*60e3))
+  if(PERFIL.whatsapp_auto&&BOT.visto&&!(BOT.conectado&&Date.now()-BOT.visto<BOT_VIVO_MS))
     h+=`<div class="alert alert-danger" style="cursor:pointer" onclick="carregarBot();openDrawer('botDrawer')"><span style="flex:1"><b>Robô do WhatsApp desligado</b> desde ${new Date(BOT.visto).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})} — lembretes e respostas automáticas não estão saindo. Confira se o computador está ligado e com internet.</span></div>`;
   if(pedidos.length) h+=`<div class="alert alert-warn" style="cursor:pointer" onclick="openDetail(ALL_APPTS.find(x=>x.id==='${pedidos[0].id}'))"><span style="flex:1"><b>${pedidos.length} pedido${pedidos.length>1?'s':''} pelo link</b> aguardando sua confirmação — toque para ver</span></div>`;
   if(pend) h+=`<div class="alert alert-warn"><span>${pend} cliente${pend>1?'s':''} ainda não confirm${pend>1?'aram':'ou'} para amanhã.</span></div>`;
@@ -3533,7 +3534,7 @@ function configGroups(){
   [
     {icon:'',label:'Lembretes de amanhã',sub:resumoLembretes(),action:()=>abrirLembretesDia()},
     {icon:'',label:'Mensagens prontas',sub:`${todasMensagens().length} mensagens · editar, criar e enviar`,action:()=>abrirModelos()},
-    {icon:'',label:'Robô do WhatsApp',sub:(BOT.conectado&&BOT.visto&&Date.now()-BOT.visto<3*60e3?'Conectado':'Desligado')+(PERFIL.whatsapp_auto?' · envio automático ligado':' · envio automático desligado'),action:()=>{carregarBot();openDrawer('botDrawer')}},
+    {icon:'',label:'Robô do WhatsApp',sub:(BOT.conectado&&BOT.visto&&Date.now()-BOT.visto<BOT_VIVO_MS?'Conectado':'Desligado')+(PERFIL.whatsapp_auto?' · envio automático ligado':' · envio automático desligado'),action:()=>{carregarBot();openDrawer('botDrawer')}},
     {icon:'',label:'Conta Google',sub:GOOGLE.conectado?'Conectado · '+(GOOGLE.email||''):'Contatos e Google Agenda',action:()=>{renderGoogleCard();openDrawer('googleDrawer')}},
   ],
   [
@@ -3870,7 +3871,7 @@ let envioCtx=null;
 const AVISO_TITULO={pedir_confirmacao:'Horário marcado',confirmacao:'Horário confirmado',remarcado:'Horário remarcado',cancelamento:'Horário cancelado',recusado:'Pedido recusado'};
 // ── Robô do WhatsApp: situação e envio automático ──────────────────
 let BOT={conectado:false,numero:null,visto:null};
-const botAtivo=()=>!!PERFIL.whatsapp_auto&&BOT.conectado&&BOT.visto&&(Date.now()-BOT.visto<3*60e3);
+const botAtivo=()=>!!PERFIL.whatsapp_auto&&BOT.conectado&&BOT.visto&&(Date.now()-BOT.visto<BOT_VIVO_MS);
 async function lerBot(){
   const {data}=await sb.from('whatsapp_bot').select('conectado,numero,visto_em,liberado,pedido,pedido_em,codigo,codigo_em,erro').maybeSingle();
   const t=x=>x?new Date(x).getTime():null;
@@ -3885,7 +3886,7 @@ async function carregarBot(){
 // O app pede (robo_conectar); o robô do computador gera o código e grava; o app mostra o código para
 // digitar no celular e fica conferindo até conectar (a cada 3 s, por no máximo 6 min).
 let vinculoTimer=null, vinculoDesde=0;
-const botOnline=()=>BOT.conectado&&BOT.visto&&(Date.now()-BOT.visto<3*60e3);
+const botOnline=()=>BOT.conectado&&BOT.visto&&(Date.now()-BOT.visto<BOT_VIVO_MS);
 const codigoValido=()=>BOT.codigo&&BOT.codigoEm&&Date.now()-BOT.codigoEm<5*60e3;
 function acompanharVinculo(){
   clearInterval(vinculoTimer); vinculoDesde=Date.now();
