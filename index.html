@@ -785,7 +785,7 @@ textarea.form-input.big{resize:none;line-height:1.35;min-height:62px;overflow:hi
   <div id="servPageEstoque" class="serv-tab" hidden>
     <div id="estoqueAlert"></div>
     <div id="inventList" class="list-card"></div>
-    <button class="btn btn-ghost" style="margin-top:12px" onclick="openDrawer('novoProdutoDrawer')">Novo produto</button>
+    <button class="btn btn-ghost" style="margin-top:12px" onclick="abrirProduto()">Novo produto</button>
   </div>
 </main>
 
@@ -1311,14 +1311,14 @@ textarea.form-input.big{resize:none;line-height:1.35;min-height:62px;overflow:hi
   </div>
 </div></div>
 
-<!-- Novo produto -->
+<!-- Novo produto / editar produto -->
 <div class="modal-overlay" id="novoProdutoDrawer"><div class="drawer">
   <div class="drawer-handle"></div>
-  <div class="drawer-title">Novo produto / material</div>
+  <div class="drawer-title" id="prodTitulo">Novo produto / material</div>
   <div class="form-group"><label class="form-label">Nome</label><input class="form-input" type="text" id="prodNome" placeholder="Ex: Luvas descartáveis"></div>
   <div class="form-row">
-    <div class="form-group"><label class="form-label">Qtd em estoque</label><input class="form-input" type="number" id="prodQtd" placeholder="0"></div>
-    <div class="form-group"><label class="form-label">Qtd mínima</label><input class="form-input" type="number" id="prodMin" placeholder="2"></div>
+    <div class="form-group"><label class="form-label">Qtd em estoque</label><input class="form-input" type="text" inputmode="decimal" id="prodQtd" placeholder="0"></div>
+    <div class="form-group"><label class="form-label">Qtd mínima</label><input class="form-input" type="text" inputmode="decimal" id="prodMin" placeholder="0"></div>
   </div>
   <div class="form-row">
     <div class="form-group"><label class="form-label">Custo unit.</label><input class="form-input" type="text" inputmode="decimal" id="prodCusto" placeholder="R$ 0,00"></div>
@@ -1328,8 +1328,9 @@ textarea.form-input.big{resize:none;line-height:1.35;min-height:62px;overflow:hi
   </div>
   <div class="btn-row">
     <button class="btn btn-ghost" onclick="closeDrawer('novoProdutoDrawer')">Cancelar</button>
-    <button class="btn btn-primary" onclick="salvarProduto()">Salvar</button>
+    <button class="btn btn-primary" id="prodSalvar" onclick="salvarProduto()">Salvar</button>
   </div>
+  <button class="btn btn-danger btn-sm" id="prodExcluir" style="margin-top:12px" onclick="excluirProduto()" hidden>Excluir produto</button>
 </div></div>
 
 <!-- Nova despesa -->
@@ -1587,7 +1588,7 @@ let INVENTORY = [];
 let EXPENSES = [];
 let AVALIACOES = [];
 // versão do app — sobe sozinha a cada publicação (tools/publicar.ps1); mostrada em Ajustes → Sobre o sistema
-const VERSAO_APP='3.87'; const VERSAO_DATA='19/12/2026 14:48';
+const VERSAO_APP='3.88'; const VERSAO_DATA='29/12/2026 19:47';
 const BOT_VIVO_MS=65*60e3; // o robô dá sinal de vida a cada 30 min (menos chamadas no Supabase); sem 2 sinais = desligado
 let NOTIFS = [];
 let BLOQUEIOS = [];
@@ -1929,7 +1930,8 @@ async function recarregar(){
   // abre na hora com a cópia do aparelho; a versão do servidor substitui logo depois
   if(!ULTIMOS_DADOS){const c=lerCache(); if(c){ULTIMOS_DADOS=c; try{mostrarDados()}catch(e){console.error(e)}}}
   let d;
-  try{d=await buscarDados()}
+  const em=Date.now();
+  try{d=await buscarDados();d.em=em}
   catch(e){
     console.error(e);
     if(semRede(e)){SEM_REDE=true;atualizarFaixaRede()}
@@ -2023,7 +2025,7 @@ addEventListener('online',()=>{SEM_REDE=false;atualizarFaixaRede();recarregar()}
 addEventListener('offline',()=>{SEM_REDE=true;atualizarFaixaRede()});
 setInterval(()=>{if(USER&&navigator.onLine&&lerFila().length)enviarFila()},30000);
 
-function aplicarDados({cli,svc,prod,desp,aval,notif,bloq,appts,fotos,hors,perf,gc}){
+function aplicarDados({cli,svc,prod,desp,aval,notif,bloq,appts,fotos,hors,perf,gc,em}){
     // ordem escolhida (a 1ª é o destaque); sem ordem, as mais novas primeiro
     FOTOS=(fotos||[]).sort((a,b)=>(a.ordem??1e9)-(b.ordem??1e9)||new Date(b.criado_em)-new Date(a.criado_em));
     PERFIL=perf||{};
@@ -2039,7 +2041,9 @@ function aplicarDados({cli,svc,prod,desp,aval,notif,bloq,appts,fotos,hors,perf,g
       promo:s.preco_promo!=null?Number(s.preco_promo):null,color:s.cor,foto:s.foto||null,desc:s.descricao||''});
     montarTipos(svc.map(s=>s.tipo));
     SVCS_TIPO=Object.fromEntries(TIPOS_SVC.map(t=>[t.id,svc.filter(s=>s.tipo===t.id).map(mapSvc)]));
-    INVENTORY=prod.map(p=>({id:p.id,name:p.nome,cat:p.categoria,qtd:Number(p.quantidade),min:Number(p.minimo),custo:Number(p.custo)}));
+    // produto mexido no − ou no + depois que esta busca começou (em): fica o da tela, o que veio do banco é mais antigo
+    INVENTORY=prod.map(p=>INVENTORY.find(x=>x.id===p.id&&(x.gravando||x.mexido>em))
+      ||{id:p.id,name:p.nome,cat:p.categoria,qtd:Number(p.quantidade),min:Number(p.minimo),custo:Number(p.custo)});
     EXPENSES=desp.map(e=>({id:e.id,desc:e.descricao,cat:e.categoria,valor:Number(e.valor),dataD:new Date(e.data+'T12:00:00'),data:relDia(e.data+'T12:00:00')}));
     AVALIACOES=aval.map(a=>({id:a.id,name:a.nome,nota:a.nota,comentario:a.comentario||'',pendente:!a.publicada,destaque:!!a.destaque,data:relDia(a.criado_em)}));
     NOTIFS=notif.map(n=>({id:n.id,icon:n.icone,text:n.texto,time:relTempo(n.criado_em),lida:n.lida,agendamento_id:n.agendamento_id}));
@@ -3206,31 +3210,66 @@ function renderInventory() {
     d.className = 'invent-item';
     d.innerHTML = `
       <div class="invent-info">
-        <div class="invent-name">${esc(p.name)}</div>
-        <div class="invent-sub">${esc(p.cat)} · mín: ${p.min} · custo: R$${p.custo.toFixed(2).replace('.',',')}</div>
+        <div class="invent-name" style="display:flex;align-items:center;gap:6px"><span style="min-width:0;overflow-wrap:anywhere">${esc(p.name)}</span><svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--fg-muted)"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg></div>
+        <div class="invent-sub">${p.cat?esc(p.cat)+' · ':''}mín: ${fmtNum(p.min)} · custo: R$${p.custo.toFixed(2).replace('.',',')}</div>
       </div>
-      <button class="icon-btn" style="width:28px;height:28px;font-size:14px" onclick="ajustarEstoque('${p.id}',-1)">−</button>
-      <div class="invent-stock" style="color:${low?'var(--danger)':'var(--ok)'};min-width:26px;text-align:center">${p.qtd}</div>
-      <button class="icon-btn" style="width:28px;height:28px;font-size:14px" onclick="ajustarEstoque('${p.id}',1)">+</button>`;
+      <button class="icon-btn" title="Tirar 1" onclick="event.stopPropagation();ajustarEstoque('${p.id}',-1)">−</button>
+      <div class="invent-stock" style="color:${low?'var(--danger)':'var(--ok)'};min-width:26px;margin:0 -4px;text-align:center">${fmtNum(p.qtd)}</div>
+      <button class="icon-btn" title="Colocar 1" onclick="event.stopPropagation();ajustarEstoque('${p.id}',1)">+</button>`;
+    d.style.cursor='pointer';
+    d.onclick=()=>abrirProduto(p.id);
     el.appendChild(d);
   });
 }
-async function ajustarEstoque(id,delta){
+// o número muda na hora; vai uma gravação por vez, sempre com o valor mais novo, para toques seguidos não se perderem
+function ajustarEstoque(id,delta){
   const p=INVENTORY.find(x=>x.id===id);if(!p)return;
-  const qtd=Math.max(0,p.qtd+delta);
-  try{await q(sb.from('produtos').update({quantidade:qtd}).eq('id',id))}catch(e){return}
-  p.qtd=qtd;
-  renderInventory();renderAlerts();
+  const mostrar=()=>{renderInventory();renderAlerts()};
+  if(!p.gravando) p.salvo=p.qtd;
+  p.qtd=Math.max(0,p.qtd+delta);
+  mostrar();
+  if(p.gravando||p.qtd===p.salvo) return;
+  p.gravando=(async()=>{
+    try{while(p.qtd!==p.salvo){const qtd=p.qtd;await q(sb.from('produtos').update({quantidade:qtd}).eq('id',id));p.salvo=qtd}}
+    catch(e){p.qtd=p.salvo;mostrar()}
+    p.gravando=null; p.mexido=Date.now();
+  })();
+}
+// a mesma gaveta serve para cadastrar e para editar (com id: vem preenchida e com o botão de excluir)
+let PROD_EDIT=null;
+function abrirProduto(id){
+  const p=INVENTORY.find(x=>x.id===id), por=(campo,valor)=>document.getElementById(campo).value=valor;
+  PROD_EDIT=p?p.id:null;
+  por('prodNome',p?p.name:'');
+  por('prodQtd',p?fmtNum(p.qtd):'');
+  por('prodMin',p?fmtNum(p.min):'');
+  por('prodCusto',p?fmtNum(p.custo):'');
+  por('prodCat',p?p.cat:'');
+  document.getElementById('prodTitulo').textContent=p?'Editar produto':'Novo produto / material';
+  document.getElementById('prodExcluir').hidden=!p;
+  openDrawer('novoProdutoDrawer');
 }
 async function salvarProduto(){
-  const v=id=>document.getElementById(id).value.trim();
-  const nome=v('prodNome');
-  if(!nome){document.getElementById('prodNome').focus();return}
-  try{await q(sb.from('produtos').insert({nome,categoria:v('prodCat'),quantidade:parseFloat(v('prodQtd'))||0,
-    minimo:parseFloat(v('prodMin'))||0,custo:parseValor(v('prodCusto'))||0}))}catch(e){return}
-  ['prodNome','prodQtd','prodMin','prodCusto'].forEach(id=>document.getElementById(id).value='');
+  const v=id=>document.getElementById(id).value.trim(), num=id=>v(id)?parseValor(v(id)):0; // em branco vale 0
+  const nome=v('prodNome'), id=PROD_EDIT, btn=document.getElementById('prodSalvar');
+  if(!nome){toast('Digite o nome do produto');document.getElementById('prodNome').focus();return}
+  const dados={nome,categoria:v('prodCat'),quantidade:num('prodQtd'),minimo:num('prodMin'),custo:num('prodCusto')};
+  if([dados.quantidade,dados.minimo,dados.custo].some(n=>n==null||n<0)){toast('Confira os números, ex.: 3 ou 2,5');return}
+  btn.disabled=true; // toque duplo não cadastra duas vezes
+  await INVENTORY.find(x=>x.id===id)?.gravando; // toque no − ou no + ainda indo para o banco: espera, para não passar por cima do que foi editado
+  try{await q(id?sb.from('produtos').update(dados).eq('id',id):sb.from('produtos').insert(dados))}
+  catch(e){return}
+  finally{btn.disabled=false}
   closeDrawer('novoProdutoDrawer');
-  toast('Produto salvo');
+  toast(id?'Produto atualizado':'Produto salvo');
+  await recarregar();
+}
+async function excluirProduto(){
+  const p=INVENTORY.find(x=>x.id===PROD_EDIT);
+  if(!p||!confirm(`Excluir "${p.name}" do estoque?\n\nNão dá para desfazer.`)) return;
+  try{await q(sb.from('produtos').delete().eq('id',p.id))}catch(e){return}
+  closeDrawer('novoProdutoDrawer');
+  toast('Produto excluído');
   await recarregar();
 }
 
